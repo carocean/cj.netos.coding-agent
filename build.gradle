@@ -1,0 +1,89 @@
+plugins {
+    id 'java-library'
+    id 'maven-publish'
+}
+
+group = 'cj.netos'
+version = property('releaseVersion')
+sourceCompatibility = JavaVersion.VERSION_1_8
+targetCompatibility = JavaVersion.VERSION_1_8
+
+repositories {
+    if (findProperty('suiteRepo')) {
+        maven { url = uri(findProperty('suiteRepo')) }
+    }
+    mavenCentral()
+}
+
+sourceSets {
+    main {
+        java.srcDirs = ['src']
+    }
+    contractCheck {
+        java.srcDirs = ['checks']
+        compileClasspath += sourceSets.main.output
+        runtimeClasspath += output + compileClasspath
+    }
+}
+configurations.contractCheckImplementation.extendsFrom(configurations.implementation, configurations.api)
+
+tasks.withType(JavaCompile).configureEach {
+    options.encoding = 'UTF-8'
+}
+
+publishing {
+    publications {
+        javaLibrary(MavenPublication) {
+            from components.java
+        }
+    }
+    repositories {
+        // A local staging directory. No package upload is configured by default.
+        maven { url = uri(findProperty('suiteRepo') ?: "${buildDir}/local-repo") }
+    }
+}
+
+dependencies {
+    api "cj.netos:cj.netos.llm:${property('llmVersion')}"
+}
+
+task checkCodingFixture(type: JavaExec, dependsOn: contractCheckClasses) {
+    classpath = sourceSets.contractCheck.runtimeClasspath
+    main = 'cj.studio.ecm.coding.CodingContractCheck'
+}
+check.dependsOn checkCodingFixture
+
+// Optional integration consumer. No dependency on the core checkout structure.
+if (findProperty('ecmRuntime')) {
+    sourceSets {
+        fixtureChip {
+            java.srcDirs = ['integration/ecm/service', 'integration/ecm/fixture-chip']
+            resources {
+                srcDirs = ['integration/ecm/fixture-chip']
+                exclude '**/*.java'
+            }
+            compileClasspath += sourceSets.main.output
+        }
+        assemblyCheck {
+            java.srcDirs = ['integration/ecm/assembly-checks']
+        }
+    }
+    configurations.fixtureChipImplementation.extendsFrom(configurations.api)
+    def core = files(findProperty('ecmRuntime').toString().split(File.pathSeparator))
+    dependencies {
+        fixtureChipImplementation core
+        assemblyCheckImplementation core
+        assemblyCheckRuntimeOnly "cj.netos:cj.netos.llm:${property('llmVersion')}"
+    }
+    task fixtureChipJar(type: Jar, dependsOn: fixtureChipClasses) {
+        archiveClassifier = 'fixture-chip'
+        from sourceSets.fixtureChip.output
+    }
+    task checkEcmAssembly(type: JavaExec, dependsOn: [classes, fixtureChipJar, assemblyCheckClasses]) {
+        main = 'cj.studio.ecm.coding.check.EcmAssemblyCheck'
+        classpath = sourceSets.assemblyCheck.runtimeClasspath + sourceSets.main.output
+        args fixtureChipJar.archiveFile.get().asFile.absolutePath
+        workingDir = file("$buildDir/assembly-check")
+        doFirst { workingDir.mkdirs() }
+    }
+}
